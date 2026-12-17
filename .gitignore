@@ -1,0 +1,6 @@
+/build/
+/.codex/
+*.pem
+*.key
+__pycache__/
+.venv/

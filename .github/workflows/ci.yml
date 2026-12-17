@@ -1,0 +1,20 @@
+name: Boot checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install cross compiler and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-dev openocd
+          python3 -m pip install cryptography unicorn==2.1.4
+      - run: make test
+      - run: make emulate
+      - run: openocd -f tests/stage.tcl
