@@ -14,7 +14,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-dev openocd
-          python3 -m pip install cryptography unicorn==2.1.4
+          python3 -m pip install PyNaCl==1.6.2 cryptography unicorn==2.1.4
       - run: make test
       - run: make emulate
       - run: openocd -f tests/stage.tcl
+      - name: Verify isolated public-key build
+        run: |
+          openssl genpkey -algorithm ED25519 | openssl pkey -pubout -out "$RUNNER_TEMP/root.pem"
+          make clean
+          make release PUBLIC_KEY="$RUNNER_TEMP/root.pem"
+          test ! -e build/dev.key && test ! -e build/device.key

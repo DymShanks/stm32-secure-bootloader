@@ -4,3 +4,6 @@
 *.key
 __pycache__/
 .venv/
+*.pkg
+*.img
+*.bin

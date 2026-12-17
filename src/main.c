@@ -13,8 +13,12 @@ static void watchdog(void)
 
 void reset(void)
 {
-    const struct image a = inspect((const uint8_t *)SLOT_A, SLOT_A, key);
-    const struct image b = inspect((const uint8_t *)SLOT_B, SLOT_B, key);
+    struct image a = inspect((const uint8_t *)SLOT_A, SLOT_A, key);
+    struct image b = inspect((const uint8_t *)SLOT_B, SLOT_B, key);
+    if (install_pending(a, b, key)) {
+        a = inspect((const uint8_t *)SLOT_A, SLOT_A, key);
+        b = inspect((const uint8_t *)SLOT_B, SLOT_B, key);
+    }
     uint32_t base = select_boot(a, b, program);
     if (!base)
         for (;;) {}  // Recovery via SWD only.

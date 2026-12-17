@@ -19,9 +19,9 @@ const uintptr_t vectors[16] = {
 };
 
 // Run from reset with flash caches disabled. Word programming requires 2.7–3.6 V.
-int program(uint32_t address, uint32_t value)
+static int unlock(void)
 {
-    if (REG(address) != ERASED || (SR & BUSY))
+    if (SR & BUSY)
         return 0;
     if (CR & LOCK) {
         FLASH_KEY = 0x45670123u;
@@ -30,12 +30,35 @@ int program(uint32_t address, uint32_t value)
     if (CR & LOCK)
         return 0;
     SR = ERRORS | 1u;
-    CR = (2u << 8) | 1u;
-    REG(address) = value;
+    return 1;
+}
+
+static int finish(void)
+{
     __asm volatile("dsb" ::: "memory");
     while (SR & BUSY) {}
     CR = LOCK;
-    return !(SR & ERRORS) && REG(address) == value;
+    return !(SR & ERRORS);
+}
+
+int erase_first_sector(uint32_t base)
+{
+    if ((base != SLOT_A && base != SLOT_B) || !unlock())
+        return 0;
+    // RM0090: physical sector 17 uses SNB 21 in bank 2.
+    uint32_t sector = base == SLOT_A ? 5 : 21;
+    CR = (2u << 8) | (sector << 3) | 2u;
+    CR |= 1u << 16;
+    return finish();
+}
+
+int program(uint32_t address, uint32_t value)
+{
+    if (REG(address) != ERASED || !unlock())
+        return 0;
+    CR = (2u << 8) | 1u;
+    REG(address) = value;
+    return finish() && REG(address) == value;
 }
 
 // GCC can lower aggregate initialization to memset even in freestanding builds.

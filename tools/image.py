@@ -3,8 +3,8 @@ import argparse
 import struct
 from pathlib import Path
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
 
 BASE = {"A": 0x08020000, "B": 0x08120000}
 MAX = 0xE0000 - 512
@@ -30,14 +30,23 @@ if __name__ == "__main__":
     parser.add_argument("--slot", choices=BASE)
     parser.add_argument("--version", type=int)
     parser.add_argument("--payload", type=Path)
+    parser.add_argument("--public", action="store_true", help="Read an Ed25519 public PEM")
     args = parser.parse_args()
-    signer = Ed25519PrivateKey.from_private_bytes(args.key.read_bytes())
+    if args.public:
+        if args.slot or args.payload or args.version is not None:
+            parser.error("Public key mode only generates the boot header")
+        verifier = load_pem_public_key(args.key.read_bytes())
+        if not isinstance(verifier, Ed25519PublicKey):
+            parser.error("Expected an Ed25519 public key")
+    else:
+        signer = Ed25519PrivateKey.from_private_bytes(args.key.read_bytes())
+        verifier = signer.public_key()
     if args.slot and args.payload and args.version is not None:
         args.output.write_bytes(pack(signer, BASE[args.slot], args.version,
                                      args.payload.read_bytes()))
     elif args.slot or args.payload or args.version is not None:
         parser.error("Provide slot, version and payload together")
     else:
-        public = signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        public = verifier.public_bytes(Encoding.Raw, PublicFormat.Raw)
         args.output.write_text("static const uint8_t key[32] = {" +
                                ", ".join(map(hex, public)) + "};\n")

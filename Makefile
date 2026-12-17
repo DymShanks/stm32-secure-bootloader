@@ -6,10 +6,11 @@ FLAGS := -std=gnu11 -Wall -Wextra -Werror -Isrc -Ibuild -I$(M) -I$(M)/optional
 ARM := arm-none-eabi-gcc $(ARM_INC) $(FLAGS) -mcpu=cortex-m4 -mthumb -Os -ffreestanding \
        -ffunction-sections -fdata-sections -nostdlib -Wl,--gc-sections
 KEY ?= build/dev.key
+DEVICE_KEY ?= build/device.key
 A_VERSION ?= 1
 B_VERSION ?= 2
 .PHONY: all test emulate clean FORCE
-all: build/boot.bin build/A.img build/B.img build/fail.img
+all: build/boot.bin build/A.pkg build/B.pkg build/fail.pkg
 
 build:
 	mkdir -p $@
@@ -22,14 +23,19 @@ $(M)/monocypher.c: | build
 $(M)/optional/monocypher-ed25519.c: $(M)/monocypher.c
 	@test -f $@
 
-build/dev.key: | build
+build/dev.key build/device.key: | build
 	umask 077 && openssl rand 32 > $@
 
-build/public.h: $(KEY) tools/image.py FORCE | build
-	python3 tools/image.py $(KEY) $@
+build/public.h: $(or $(PUBLIC_KEY),$(KEY)) tools/image.py FORCE | build
+	python3 tools/image.py $(if $(PUBLIC_KEY),--public) $< $@
 
-build/boot.elf: src/main.c src/boot.c src/board.c src/board.h src/boot.h build/public.h $(CRYPTO) src/layout.ld
-	$(ARM) -Wl,--defsym=START=0x08000000,--defsym=LIMIT=0x20000 -Tsrc/layout.ld $(filter %.c,$^) -lgcc -o $@
+.PHONY: release
+release:
+	@test -n "$(PUBLIC_KEY)" || { echo "Set PUBLIC_KEY to an Ed25519 public PEM"; exit 1; }
+	$(MAKE) build/boot.bin
+
+build/boot.elf: src/main.c src/install.c src/boot.c src/board.c src/board.h src/boot.h build/public.h $(CRYPTO) src/layout.ld
+	$(ARM) -Wl,--defsym=START=0x08000000,--defsym=LIMIT=0x10000 -Tsrc/layout.ld $(filter %.c,$^) -lgcc -o $@
 	arm-none-eabi-size $@
 
 build/A.elf: START=0x08020200
@@ -43,6 +49,12 @@ build/%.bin: build/%.elf
 
 build/%.img: build/%.bin $(KEY) tools/image.py FORCE
 	python3 tools/image.py $(KEY) $@ --slot $(if $(filter A,$*),A,B) --version $(if $(filter A,$*),$(A_VERSION),$(B_VERSION)) --payload $<
+
+.PRECIOUS: build/%.img
+build/%.pkg: build/%.img $(DEVICE_KEY) tools/seal.py FORCE
+	rm -f $@.tmp
+	python3 tools/seal.py $(DEVICE_KEY) $< $@.tmp
+	mv $@.tmp $@
 
 test: $(CRYPTO) | build
 	$(CC) $(FLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie tests/unit.c src/boot.c $(CRYPTO) -o build/unit
