@@ -66,7 +66,7 @@ For a custom B lab release use separate keys. The Ed25519 seed must match the pu
 
 ```sh
 python3 tools/image.py /secure/lab.key build/release.img --slot B --version 42 --payload app-B.bin
-python3 tools/seal.py /secure/device.key build/release.img build/release.pkg
+python3 tools/image.py /secure/device.key build/release.pkg --seal build/release.img
 ```
 
 Replace the LED latch check in `src/demo.c` with bounded startup diagnostics. Confirm once, after critical services are healthy. Use `program` before enabling flash caches or implement cache maintenance and interrupt coordination. Feed the watchdog only when the application is making progress. Once confirmed, later crashes alone do not trigger fallback.
@@ -79,3 +79,36 @@ Replace the LED latch check in `src/demo.c` with bounded startup diagnostics. Co
 - The lab signer reads a raw private seed. For deployment, isolate signing, export only the public key to the build, separate keys by product, and plan revocation and recovery.
 - Unicorn executes the linked Arm code with modeled status registers. It does not validate real erase behavior, voltage margins, brownouts, interrupt timing or watchdog expiry. The failed trial test supplies the next reset explicitly.
 - Before release, measure stack high-water mark and verification time for two full slots, check watchdog timing across temperature, and cut power during erase, payload transfer and both marker writes. Confirm the previous image remains bootable. Check both update directions, recovery from two invalid slots and actual protection settings on reserved test hardware.
+
+
+## What the evidence covers
+
+**Formal policy.** The [CBMC harness](../tests/proof.c) calls the production `select_boot` and `can_install` functions. Parsed images have state INVALID with version zero or FRESH/CONFIRMED with a nonzero unsigned 32-bit version. Destination and marker write success are symbolic. Failed trials become INVALID on the next boot. The two-slot loop is fully unwound with an unwind bound of three and unwinding assertions enabled. The proof covers selection, highest eligible version, ties, fallback and permission to overwrite. Cryptography, parser correctness, MMIO and the physical flash state machine are outside the proof.
+
+**Remote path.** The test creates an ephemeral local TLS origin, exercises certificate and digest checks, rejects HTTP, redirection, truncation and oversize responses, then loads the accepted bytes into simulated flash. OpenOCD is tested separately. The gateway trusts its local installation, CA store and independently supplied digest. An unlocked SWD port permits privileged access. This design requires a physically trusted gateway. Direct Wi-Fi on the STM32 is outside scope.
+
+**Measurements.** The [benchmark](../tests/bench.py) reuses one signed demo and one 64 KiB B image padded with 0x55 for both builds. A failed B trial has only its attempt marker set. Both profiles verify A and reach its first watchdog refresh. On update the simulated MCU erases one sector and programs the payload, metadata and markers. The output includes observed flash operations. Key material, toolchain and compiler changes can affect totals. Unicorn instruction counts exclude physical flash stalls and cannot predict milliseconds or power consumption.
+
+MCUboot imgtool signs and verifies identical payload bytes with pure Ed25519, 4-byte alignment, a 512-byte header and no full-slot padding. Its metadata and features differ. MCUboot execution speed, bootloader footprint and encryption are unmeasured. CI records the JSON report in the run summary.
+
+## Lab walkthrough
+
+Use a blank, spare 2 MiB F429ZI at 3.3 V with normal bank mapping, software-start IWDG and boot from main flash. These commands **erase flash**. Back up existing equipment before use. Run `make emulate` first. Keep the generated lab keys throughout the experiment. `make clean` deletes them.
+
+1. Provision the bootloader, 32-byte lab device key and initial signed A v1 over trusted SWD. Expect green LD1. Verify marker words 0x54524945 and 0x474f4f44 at 0x08020000 before continuing.
+
+   ```sh
+   openocd -f board/st_nucleo_f4.cfg -c 'init; reset halt; program build/boot.bin verify 0x08000000; program build/device.key verify 0x08010000; program build/A.img verify 0x08020000; reset run; shutdown'
+   ```
+
+2. Stage a deliberately failing encrypted B v2. Expect blue LD2 followed by green LD1 after the watchdog resets the MCU. Disconnect debuggers that freeze IWDG. Timeout is roughly 33 seconds at 32 kHz LSI.
+
+   ```sh
+   openocd -f board/st_nucleo_f4.cfg -c 'set image build/fail.pkg' -f tools/stage.tcl
+   ```
+
+3. Stage healthy B v2. Expect LD2 to stay on across a power cycle. To return to A, run `make A_VERSION=3` and stage `build/A.pkg`. OpenOCD verifies only the inbox transfer. Confirm the running version and health markers separately.
+
+   ```sh
+   openocd -f board/st_nucleo_f4.cfg -c 'set image build/B.pkg' -f tools/stage.tcl
+   ```

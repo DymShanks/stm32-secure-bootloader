@@ -1,4 +1,4 @@
-#include "board.h"
+#include "boot.h"
 
 // NUCLEO-F429ZI LD1 (PB0) identifies A, LD2 (PB7) identifies B.
 void reset(void)

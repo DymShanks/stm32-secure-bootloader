@@ -34,14 +34,15 @@ release:
 	@test -n "$(PUBLIC_KEY)" || { echo "Set PUBLIC_KEY to an Ed25519 public PEM"; exit 1; }
 	$(MAKE) build/boot.bin
 
-build/boot.elf: src/main.c src/install.c src/boot.c src/board.c src/board.h src/boot.h build/public.h $(CRYPTO) src/layout.ld
-	$(ARM) -Wl,--defsym=START=0x08000000,--defsym=LIMIT=0x10000 -Tsrc/layout.ld $(filter %.c,$^) -lgcc -o $@
+build/speed.elf: EXTRA=-O2
+build/boot.elf build/speed.elf: src/boot.c src/stm32.c src/boot.h build/public.h $(CRYPTO) src/layout.ld
+	$(ARM) $(EXTRA) -DTARGET_STM32 -Wl,--defsym=START=0x08000000,--defsym=LIMIT=0x10000 -Tsrc/layout.ld $(filter %.c,$^) -lgcc -o $@
 	arm-none-eabi-size $@
 
 build/A.elf: START=0x08020200
 build/B.elf build/fail.elf: START=0x08120200
 build/fail.elf: EXTRA=-DFAIL_TRIAL
-build/A.elf build/B.elf build/fail.elf: src/demo.c src/board.c src/board.h src/boot.h src/layout.ld | build
+build/A.elf build/B.elf build/fail.elf: src/demo.c src/stm32.c src/boot.h src/layout.ld | build
 	$(ARM) $(EXTRA) -Wl,--defsym=START=$(START),--defsym=LIMIT=0xdfe00 -Tsrc/layout.ld $(filter %.c,$^) -lgcc -o $@
 
 build/%.bin: build/%.elf
@@ -51,9 +52,9 @@ build/%.img: build/%.bin $(KEY) tools/image.py FORCE
 	python3 tools/image.py $(KEY) $@ --slot $(if $(filter A,$*),A,B) --version $(if $(filter A,$*),$(A_VERSION),$(B_VERSION)) --payload $<
 
 .PRECIOUS: build/%.img
-build/%.pkg: build/%.img $(DEVICE_KEY) tools/seal.py FORCE
+build/%.pkg: build/%.img $(DEVICE_KEY) tools/image.py FORCE
 	rm -f $@.tmp
-	python3 tools/seal.py $(DEVICE_KEY) $< $@.tmp
+	python3 tools/image.py $(DEVICE_KEY) $@.tmp --seal $<
 	mv $@.tmp $@
 
 test: $(CRYPTO) | build
@@ -65,3 +66,20 @@ emulate: all
 
 clean:
 	rm -rf build
+
+.PHONY: proof
+proof: $(CRYPTO) build/cbmc/usr/bin/cbmc
+	build/cbmc/usr/bin/cbmc -Isrc -I$(M) -I$(M)/optional src/boot.c tests/proof.c --unwind 3 --unwinding-assertions --bounds-check --pointer-check --trace
+
+.PHONY: bench check
+bench: all build/speed.elf
+	arm-none-eabi-objcopy -O binary build/speed.elf build/speed.bin
+	python3 tests/bench.py
+
+check: test proof emulate bench
+	openocd -f tests/stage.tcl
+
+build/cbmc/usr/bin/cbmc: | build
+	curl -fsSL --retry 3 https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-22.04-cbmc-6.11.0-Linux.deb -o build/cbmc.deb
+	echo 'de9fa1cc4cf51c493e708a1c7608b192ad4956717b684d9c4501e22fd22d88a0  build/cbmc.deb' | sha256sum -c -
+	dpkg-deb -x build/cbmc.deb build/cbmc

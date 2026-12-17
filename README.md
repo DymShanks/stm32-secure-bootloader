@@ -1,68 +1,64 @@
 # STM32F429 secure bootloader
 
-A freestanding Cortex-M4 bootloader for the **NUCLEO-F429ZI** with encrypted update packages, signed A/B images and watchdog rollback. The bootloader verifies Ed25519 signatures on every boot. A new image gets one trial to pass its health check and confirm itself.
+[![Boot checks](https://github.com/DymShanks/stm32-secure-bootloader/actions/workflows/ci.yml/badge.svg)](https://github.com/DymShanks/stm32-secure-bootloader/actions/workflows/ci.yml)
 
-**Release status** · Host tests and Cortex-M4 emulation passed. Hardware qualification is pending. The update package is confidential in transit and in the staging area. Installed firmware executes from plaintext flash. The service interface uses trusted ST-LINK/SWD access.
+Bare-metal A/B boot for the NUCLEO-F429ZI. Each release is signed with Ed25519 and encrypted per device with XChaCha20-Poly1305. The MCU authenticates the package before erasing the inactive sector, verifies flash on every boot and grants one trial before rollback.
+
+**Validation** · CBMC, native sanitizers and Cortex-M4 simulation. Physical board qualification is pending. Installed code executes from plaintext flash.
 
 ```mermaid
 flowchart TD
-    S[Offline Ed25519 signer] --> E[Encrypt for one device]
-    E -->|F4E1 package| I[128 KiB staging area]
-    I --> V[Authenticate and decrypt into SRAM]
-    V --> D{Signature, slot and version valid?}
-    D -->|No| K[Keep existing slots]
-    D -->|Yes| W[Consume package and install inactive image]
-    W --> B[Verify flash and select image]
-    K --> B
-    B --> T[Trial with watchdog]
-    T -->|Health check passes| C[Confirm]
-    T -->|Reset before confirmation| R[Boot previous confirmed image]
+    S[Signed and encrypted release] -->|HTTPS| G[Trusted gateway]
+    G -->|ST-LINK| I[Encrypted inbox]
+    I --> V{Authentic and eligible?}
+    V -->|Yes| W[Install inactive slot and verify]
+    V -->|No| K[Keep existing slots]
+    W --> T[Trial with watchdog]
+    T -->|Healthy| C[Confirm]
+    T -->|Reset before confirmation| R[Return to confirmed slot]
 ```
 
-## Build and verify
+## Reproduce
 
-On Ubuntu with Python 3.10+ run these commands from the repository root.
+Run from the repository root on x86-64 Ubuntu 24.04 with Python 3.12. No probe is needed for these checks.
 
 ```sh
 sudo apt-get install build-essential gcc-arm-none-eabi libnewlib-dev openocd curl openssl python3-venv
 python3 -m venv .venv
 . .venv/bin/activate
-pip install PyNaCl==1.6.2 cryptography unicorn==2.1.4
-make test
-make emulate
-openocd -f tests/stage.tcl
+pip install imgtool==2.5.2 PyNaCl==1.6.2 cryptography unicorn==2.1.4
+make check
 ```
 
-| Check | Coverage |
+| Target | Evidence |
 | --- | --- |
-| Native C with ASan and UBSan | 25 boot choices, marker write failures, 522 single-byte mutations, invalid vectors, signature and size checks |
-| Cortex-M4 in Unicorn | Both installation directions, full inbox, power cuts at four write boundaries, rollback, tampering, stale versions, wrong key and workspace clearing |
-| OpenOCD with stubbed probe commands | Rejects plaintext and wrong device geometry, verifies staging address and operation order |
-| Public-key release build | Cross-compiles without generating signing or device secrets |
+| `make proof` | CBMC checks the actual C selection and installation policies over symbolic versions, states and write outcomes. |
+| `make test` | ASan and UBSan, 25 boot choices, 522 one-bit mutations, malformed vectors and size limits. |
+| `make emulate` | Local HTTPS delivery, six rejected downloads, encrypted A/B installs, full inbox, erase/program errors, four interrupted writes and rollback. |
+| `make bench` | Two compiler profiles and a verified MCUboot image comparison in `build/benchmark.json`. |
 
-The build verifies the archive SHA-256 for [Monocypher 4.0.2](https://github.com/LoupVaillant/Monocypher/tree/4.0.2) before extraction. See its [licence](https://github.com/LoupVaillant/Monocypher/blob/4.0.2/LICENCE.md). Arm GCC 14.2.1 at `-Os` produced **14,280 bytes** of boot code. The installer reserves 128 KiB of main SRAM and leaves 64 KiB for the stack. No heap is used.
+`make check` also exercises OpenOCD with stubbed probe commands. The first run downloads SHA-256-pinned [Monocypher 4.0.2](https://github.com/LoupVaillant/Monocypher/blob/4.0.2/LICENCE.md) and CBMC 6.11.0 into `build/`. Cleaning removes the demo keys.
 
-## Lab walkthrough
+## Benchmark snapshot
 
-Use a blank, spare 2 MiB F429ZI at 3.3 V with normal bank mapping, software-start IWDG and boot from main flash. These commands **erase flash**. Back up existing equipment before use. Run `make emulate` first. Keep the generated lab keys throughout the experiment. `make clean` deletes them.
+Arm GCC 14.2.1 and Unicorn 2.1.4. Counts are emulated instructions rounded up in 10,000-instruction blocks through the first application watchdog refresh.
 
-1. Provision the bootloader, 32-byte lab device key and initial signed A v1 over trusted SWD. Expect green LD1. Verify marker words 0x54524945 and 0x474f4f44 at 0x08020000 before continuing.
+| Boot build | Flash bytes | Confirmed demo | 64 KiB update | Rollback |
+| --- | ---: | ---: | ---: | ---: |
+| `-Os` default | 14,336 | 2.43M | 25.18M | 2.43M |
+| `-O2` | 15,880 | 2.10M | 22.84M | 2.10M |
 
-   ```sh
-   openocd -f board/st_nucleo_f4.cfg -c 'init; reset halt; program build/boot.bin verify 0x08000000; program build/device.key verify 0x08010000; program build/A.img verify 0x08020000; reset run; shutdown'
-   ```
+For the same 65,536-byte payload, 512-byte header and Ed25519 signing, F4B1 used 66,048 bytes and MCUboot imgtool 2.5.2 used 66,261 bytes. The encrypted F4E1 package used 66,100 bytes. The comparison covers packaging only. [Method, assumptions and board tests](docs/design.md)
 
-2. Stage a deliberately failing encrypted B v2. Expect blue LD2 followed by green LD1 after the watchdog resets the MCU. Disconnect debuggers that freeze IWDG. Timeout is roughly 33 seconds at 32 kHz LSI.
+## Remote updates
 
-   ```sh
-   openocd -f board/st_nucleo_f4.cfg -c 'set image build/fail.pkg' -f tools/stage.tcl
-   ```
+A trusted gateway downloads a package over HTTPS and can stage it through a local ST-LINK. The board needs no network stack. Obtain the expected SHA-256 independently from your trusted release channel.
 
-3. Stage healthy B v2. Expect LD2 to stay on across a power cycle. To return to A, run `make A_VERSION=3` and stage `build/A.pkg`. OpenOCD verifies only the inbox transfer. Confirm the running version and health markers separately.
+```sh
+python3 tools/ota.py "$RELEASE_URL" "$SHA256"
+```
 
-   ```sh
-   openocd -f board/st_nucleo_f4.cfg -c 'set image build/B.pkg' -f tools/stage.tcl
-   ```
+The default checks the download only. Add `--stage` to erase the inbox, write the package and reset the attached board. Verify application confirmation separately. [Lab walkthrough](docs/design.md#lab-walkthrough)
 
 ## Release workflow
 

@@ -1,4 +1,4 @@
-#include "board.h"
+#include "boot.h"
 
 #define FLASH_KEY REG(0x40023c04u)
 #define SR REG(0x40023c0cu)

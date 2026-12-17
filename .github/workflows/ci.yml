@@ -14,9 +14,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-dev openocd
-          python3 -m pip install PyNaCl==1.6.2 cryptography unicorn==2.1.4
+          python3 -m pip install imgtool==2.5.2 PyNaCl==1.6.2 cryptography unicorn==2.1.4
       - run: make test
+      - run: make proof
       - run: make emulate
+      - run: make bench
+      - name: Publish benchmark in run summary
+        run: |
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat build/benchmark.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
       - run: openocd -f tests/stage.tcl
       - name: Verify isolated public-key build
         run: |

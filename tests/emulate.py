@@ -2,12 +2,12 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from image import pack, Ed25519PrivateKey
-from seal import seal
+from image import pack, seal, Ed25519PrivateKey
+from origin import transfer
 from struct import unpack_from
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
-from unicorn.arm_const import UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M4
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M4
 
 FLASH, A, B = 0x08000000, 0x08020000, 0x08120000
 SR, CR, KR, VTOR = 0x40023C0C, 0x40023C10, 0x40003000, 0xE000ED08
@@ -20,12 +20,14 @@ device = Path("build/device.key").read_bytes()
 signer = Ed25519PrivateKey.from_private_bytes(Path("build/dev.key").read_bytes())
 
 
-def run(left, right, expected, healthy=True, package=b"", installed=None, cut=None):
+def run(left, right, expected, healthy=True, package=b"", installed=None, cut=None,
+        benchmark=None, fault=None):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M4)
     for addr, size in [(FLASH, 0x200000), (0x20000000, 0x30000),
                        (0x40000000, 0x30000), (0xE000E000, 0x1000)]:
         cpu.mem_map(addr, size)
+    cpu.mem_write(FLASH, b"\xff" * 0x200000)
     cpu.mem_write(FLASH, boot)
     cpu.mem_write(0x20000000, b"\xaa" * 131072)
     cpu.mem_write(A, left)
@@ -36,8 +38,11 @@ def run(left, right, expected, healthy=True, package=b"", installed=None, cut=No
     target = None if installed is None else unpack_from("<I", installed, 76)[0]
 
     def read(uc, access, addr, size, value, data):
-        if addr == SR or (addr == CR and uc.mem_read(CR, 4)[3] & 128):
-            uc.mem_write(addr, bytes(4))  # ready, no errors, unlocked
+        if addr == SR:
+            failed = (fault == "erase" and erases) or (fault == "program" and len(writes) == 3)
+            uc.mem_write(SR, (0x10 if failed else 0).to_bytes(4, "little"))
+        if addr == CR and uc.mem_read(CR, 4)[3] & 128:
+            uc.mem_write(CR, bytes(4))  # Model successful unlock.
         if addr == 0x40020414:
             uc.mem_write(addr, bytes(uc.mem_read(0x40020418, 4)))
 
@@ -47,7 +52,8 @@ def run(left, right, expected, healthy=True, package=b"", installed=None, cut=No
             base = {5: A, 21: B}[(value >> 3) & 31]
             assert base == target and writes == [(STAGE, 0)]
             erases.append(base)
-            uc.mem_write(base, b"\xff" * 131072)
+            if fault != "erase":
+                uc.mem_write(base, b"\xff" * 131072)
         if addr == KR:
             keys.append(value)
             if len(keys) == 4:
@@ -64,13 +70,29 @@ def run(left, right, expected, healthy=True, package=b"", installed=None, cut=No
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=FLASH, end=FLASH + 0x1FFFFF)
     sp, pc = unpack_from("<II", boot)
     cpu.reg_write(UC_ARM_REG_SP, sp)
-    cpu.emu_start(pc, 0, count=300_000_000 if len(package) > 65536 else 40_000_000)
+    if benchmark is not None:
+        # Stop on the first application watchdog refresh. Count in 10k quanta.
+        for blocks in range(1, 30001):
+            cpu.emu_start(pc, 0, count=10_000)
+            if len(keys) == 4:
+                break
+            pc = cpu.reg_read(UC_ARM_REG_PC) | 1
+        assert len(keys) == 4
+        benchmark.update(instruction_ceiling=blocks * 10_000, writes=len(writes),
+                         erases=len(erases), boot_bytes=len(boot))
+    else:
+        cpu.emu_start(pc, 0, count=300_000_000 if len(package) > 65536 else 40_000_000)
     if cut:
         assert len(writes) == cut and not keys
         assert cpu.mem_read(A, len(left)) == left
         torn = bytes(cpu.mem_read(B, len(installed)))
         return run(left, torn, A, package=bytes(cpu.mem_read(STAGE, len(package))))
     assert cpu.mem_read(0x20000000, 131072) == bytes(131072)
+    if fault:
+        assert erases == [B] and len(writes) == (1 if fault == "erase" else 3)
+        assert cpu.mem_read(A, len(left)) == left and keys[-1] == 0xaaaa
+        assert int.from_bytes(cpu.mem_read(VTOR, 4), "little") == A + 512
+        return
     if installed:
         assert erases == [target] and expected == target
         assert cpu.mem_read(target + 8, len(installed) - 8) == installed[8:]
@@ -95,47 +117,51 @@ def run(left, right, expected, healthy=True, package=b"", installed=None, cut=No
 
 
 blank = b"\xff" * 512
-run(blank, blank, 0)
-stable, _ = run(a, blank, A)
-run(stable, blank, A)
-_, rejected = run(stable, fail, B, False)
-run(stable, rejected, A)
-_, updated = run(stable, b, B)
-run(stable, updated, B)
-run(stable, updated[:-1] + bytes([updated[-1] ^ 1]), A)
-run(stable, b[:540], A)
-run(b, a, 0)
-print("PASS: 10 Cortex-M4 boots including failed trial, rollback and torn update")
+if __name__ == "__main__":
+    run(blank, blank, 0)
+    stable, _ = run(a, blank, A)
+    run(stable, blank, A)
+    _, rejected = run(stable, fail, B, False)
+    run(stable, rejected, A)
+    _, updated = run(stable, b, B)
+    run(stable, updated, B)
+    run(stable, updated[:-1] + bytes([updated[-1] ^ 1]), A)
+    run(stable, b[:540], A)
+    run(b, a, 0)
+    print("PASS: 10 Cortex-M4 boots including failed trial, rollback and torn update")
 
-pkg = Path("build/B.pkg").read_bytes()
-_, confirmed = run(stable, blank, B, package=pkg, installed=b)
-run(stable, confirmed, B, package=pkg)
-v3 = pack(signer, A, 3, a[512:])
-run(stable, confirmed, A, package=seal(device, v3), installed=v3)
-run(stable, blank, B, False, Path("build/fail.pkg").read_bytes(), fail)
-for cut in (1, 2, 15, 25):
-    run(stable, blank, A, package=pkg, installed=b, cut=cut)
-print("PASS: encrypted A/B installs, replay, failed trial and four power cuts")
+    pkg = transfer(Path("build/B.pkg").read_bytes())
+    _, confirmed = run(stable, blank, B, package=pkg, installed=b)
+    print("PASS: HTTPS to emulated inbox and confirmation, plus six rejected downloads")
+    run(stable, confirmed, B, package=pkg)
+    v3 = pack(signer, A, 3, a[512:])
+    run(stable, confirmed, A, package=seal(device, v3), installed=v3)
+    run(stable, blank, B, False, Path("build/fail.pkg").read_bytes(), fail)
+    for fault in ("erase", "program"):
+        run(stable, blank, A, package=pkg, installed=b, fault=fault)
+    for cut in (1, 2, 15, 25):
+        run(stable, blank, A, package=pkg, installed=b, cut=cut)
+    print("PASS: encrypted A/B installs, replay, flash errors, failed trial and four power cuts")
 
-for index in (4, 8, 12, 36, len(pkg) - 1):
-    corrupt = bytearray(pkg)
-    corrupt[index] ^= 1
-    run(stable, blank, A, package=bytes(corrupt))
-for invalid in (pkg[:-20], seal(bytes(range(32)), b),
-                seal(device, b[:8] + bytes(64) + b[72:]),
-                seal(device, b + b"extra"), seal(device, v3),
-                seal(device, pack(signer, B, 1, b[512:]))):
-    run(stable, blank, A, package=invalid)
-print("PASS: tampering, truncation, wrong device, invalid signature, length, active slot and version")
+    for index in (4, 8, 12, 36, len(pkg) - 1):
+        corrupt = bytearray(pkg)
+        corrupt[index] ^= 1
+        run(stable, blank, A, package=bytes(corrupt))
+    for invalid in (pkg[:-20], seal(bytes(range(32)), b),
+                    seal(device, b[:8] + bytes(64) + b[72:]),
+                    seal(device, b + b"extra"), seal(device, v3),
+                    seal(device, pack(signer, B, 1, b[512:]))):
+        run(stable, blank, A, package=invalid)
+    print("PASS: tampering, truncation, wrong device, invalid signature, length, active slot and version")
 
-largest = pack(signer, B, 4, b[512:].ljust(130508, b"\x55"))
-full = seal(device, largest)
-assert len(full) == 131072 and full != seal(device, largest)
-run(stable, blank, B, package=full, installed=largest)
-for key, image in ((device, largest + b"x"), (bytes(32), b), (b"\xff" * 32, b)):
-    try:
-        seal(key, image)
-    except ValueError:
-        continue
-    raise AssertionError("Invalid package accepted")
-print("PASS: full 128 KiB encrypted inbox, nonce freshness and packaging bounds")
+    largest = pack(signer, B, 4, b[512:].ljust(130508, b"\x55"))
+    full = seal(device, largest)
+    assert len(full) == 131072 and full != seal(device, largest)
+    run(stable, blank, B, package=full, installed=largest)
+    for key, image in ((device, largest + b"x"), (bytes(32), b), (b"\xff" * 32, b)):
+        try:
+            seal(key, image)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid package accepted")
+    print("PASS: full 128 KiB encrypted inbox, nonce freshness and packaging bounds")
