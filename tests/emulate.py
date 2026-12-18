@@ -21,7 +21,7 @@ signer = Ed25519PrivateKey.from_private_bytes(Path("build/dev.key").read_bytes()
 
 
 def run(left, right, expected, healthy=True, package=b"", installed=None, cut=None,
-        benchmark=None, fault=None):
+        benchmark=None, fault=None, reject=None):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M4)
     for addr, size in [(FLASH, 0x200000), (0x20000000, 0x30000),
@@ -93,6 +93,9 @@ def run(left, right, expected, healthy=True, package=b"", installed=None, cut=No
         assert cpu.mem_read(A, len(left)) == left and keys[-1] == 0xaaaa
         assert int.from_bytes(cpu.mem_read(VTOR, 4), "little") == A + 512
         return
+    if reject is not None:
+        assert writes == [(STAGE, reject)] and not erases
+        writes.clear()
     if installed:
         assert erases == [target] and expected == target
         assert cpu.mem_read(target + 8, len(installed) - 8) == installed[8:]
@@ -128,12 +131,19 @@ if __name__ == "__main__":
     run(stable, updated[:-1] + bytes([updated[-1] ^ 1]), A)
     run(stable, b[:540], A)
     run(b, a, 0)
-    print("PASS: 10 Cortex-M4 boots including failed trial, rollback and torn update")
+    # Partial words with some zero bits still erased must never confirm B.
+    for offset in (0, 4):
+        torn = bytearray(updated)
+        torn[offset] |= 0x10
+        run(stable, bytes(torn), A)
+    run(stable, b"\xff" * 90 + updated[90:], A)
+    print("PASS: trial, rollback, partial erase and torn attempt/confirmation markers")
 
     pkg = transfer(Path("build/B.pkg").read_bytes())
     _, confirmed = run(stable, blank, B, package=pkg, installed=b)
     print("PASS: HTTPS to emulated inbox and confirmation, plus six rejected downloads")
-    run(stable, confirmed, B, package=pkg)
+    run(stable, confirmed, B, package=pkg, reject=2)
+    run(stable, confirmed, B, package=(2).to_bytes(4, "little") + pkg[4:])
     v3 = pack(signer, A, 3, a[512:])
     run(stable, confirmed, A, package=seal(device, v3), installed=v3)
     run(stable, blank, B, False, Path("build/fail.pkg").read_bytes(), fail)
@@ -146,12 +156,14 @@ if __name__ == "__main__":
     for index in (4, 8, 12, 36, len(pkg) - 1):
         corrupt = bytearray(pkg)
         corrupt[index] ^= 1
-        run(stable, blank, A, package=bytes(corrupt))
-    for invalid in (pkg[:-20], seal(bytes(range(32)), b),
+        run(stable, blank, A, package=bytes(corrupt), reject=None if index == 4 else 1)
+    for invalid in (pkg[:-20], seal(bytes(range(32)), b)):
+        run(stable, blank, A, package=invalid, reject=1)
+    for invalid in (
                     seal(device, b[:8] + bytes(64) + b[72:]),
                     seal(device, b + b"extra"), seal(device, v3),
                     seal(device, pack(signer, B, 1, b[512:]))):
-        run(stable, blank, A, package=invalid)
+        run(stable, blank, A, package=invalid, reject=2)
     print("PASS: tampering, truncation, wrong device, invalid signature, length, active slot and version")
 
     largest = pack(signer, B, 4, b[512:].ljust(130508, b"\x55"))

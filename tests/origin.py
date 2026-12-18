@@ -7,7 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from ota import fetch
+from gateway import fetch
 
 
 def transfer(data):

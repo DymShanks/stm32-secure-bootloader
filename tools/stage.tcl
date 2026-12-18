@@ -10,7 +10,7 @@ if {$marker != -1 || $magic != 0x31453446 || $size != $length - 52} {
 }
 init
 reset halt
-if {([mrw 0xe0042000] & 0xfff) != 0x419 || ([mrw 0x1fff7a20] & 0xffff) != 2048} {
+if {([mrw 0xe0042000] & 0xfff) != 0x419 || [mrh 0x1fff7a22] != 2048} {
     error "Expected a 2 MiB STM32F42x/43x"
 }
 set dst 0x08100000

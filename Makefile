@@ -58,8 +58,11 @@ build/%.pkg: build/%.img $(DEVICE_KEY) tools/image.py FORCE
 	mv $@.tmp $@
 
 test: $(CRYPTO) | build
-	$(CC) $(FLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie tests/unit.c src/boot.c $(CRYPTO) -o build/unit
+	$(CC) $(FLAGS) -fanalyzer -c src/boot.c -o build/analysis.o
+	rm -f build/unit-*.gcda
+	$(CC) $(FLAGS) --coverage -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie tests/unit.c src/boot.c $(CRYPTO) -o build/unit
 	build/unit
+	gcov -bn build/unit-boot.gcno
 
 emulate: all
 	python3 tests/emulate.py
@@ -67,9 +70,11 @@ emulate: all
 clean:
 	rm -rf build
 
+VERIFY = build/cbmc/usr/bin/cbmc -Isrc -I$(M) -I$(M)/optional src/boot.c tests/proof.c --unwind 3 --unwinding-assertions --bounds-check --pointer-check --trace
 .PHONY: proof
 proof: $(CRYPTO) build/cbmc/usr/bin/cbmc
-	build/cbmc/usr/bin/cbmc -Isrc -I$(M) -I$(M)/optional src/boot.c tests/proof.c --unwind 3 --unwinding-assertions --bounds-check --pointer-check --trace
+	$(VERIFY)
+	$(VERIFY) --function parser
 
 .PHONY: bench check
 bench: all build/speed.elf
