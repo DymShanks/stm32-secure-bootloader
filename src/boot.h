@@ -5,6 +5,7 @@
 #define SLOT_B 0x08120000u
 #define SLOT_BYTES 0xe0000u
 #define HEADER 512u
+enum field { MAGIC = 72, DESTINATION = 76, VERSION = 80, LENGTH = 84 };
 #define ERASED UINT32_MAX
 #define TRIED 0x54524945u
 #define GOOD 0x474f4f44u

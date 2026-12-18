@@ -47,7 +47,7 @@ int main(void)
 
     uint32_t dst = nondet_uint();
     int allowed = can_install(a, b, dst, update);
-    _Bool inactive = (dst == SLOT_A && vb > va) || (dst == SLOT_B && va > vb);
+    _Bool inactive = (dst == SLOT_A && vb > va) || (dst == SLOT_B && va && va >= vb);
     _Bool newer = update.version > a.version && update.version > b.version;
     assert(!allowed || (stable && dst != stable));
     assert(allowed == (inactive && newer && update.state == FRESH));
@@ -59,5 +59,44 @@ int main(void)
         attempted = 0;
         assert(select_boot(failed == SLOT_A ? bad : a, failed == SLOT_B ? bad : b, mark) == stable);
         assert(!attempted);
+    }
+}
+
+// No cryptographic assumption about the input. Signature success is symbolic.
+static int signature_result;
+static _Bool checked;
+int crypto_ed25519_check(const uint8_t sig[64], const uint8_t key[32],
+                         const uint8_t *msg, __SIZE_TYPE__ n)
+{
+    assert(__CPROVER_r_ok(sig, 64) && __CPROVER_r_ok(key, 32));
+    assert(__CPROVER_r_ok(msg, n));
+    checked = 1;
+    return signature_result;
+}
+
+static uint32_t read_le(const uint8_t *p)
+{
+    return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[1] << 8) | p[0];
+}
+
+void parser(void)
+{
+    uint8_t slot[SLOT_BYTES], key[32];
+    __CPROVER_havoc_object(slot);
+    uint32_t base = nondet_uint();
+    signature_result = nondet_uint() & 1;
+    struct image result = inspect(slot, base, key);
+    if (result.state != INVALID) {
+        uint32_t sp = read_le(slot + HEADER), pc = read_le(slot + HEADER + 4);
+        uint32_t n = read_le(slot + LENGTH);
+        assert(checked && signature_result == 0);
+        assert(base == SLOT_A || base == SLOT_B);
+        assert(result.version && result.version == read_le(slot + VERSION));
+        assert(n >= 10 && n <= SLOT_BYTES - HEADER);
+        assert(sp > 0x20000000 && sp <= 0x20030000 && !(sp & 7));
+        assert((pc & 1) && pc >= base + HEADER + 8 && pc < base + HEADER + n);
+        assert(result.state != CONFIRMED ||
+               (read_le(slot) == TRIED && read_le(slot + 4) == GOOD));
     }
 }

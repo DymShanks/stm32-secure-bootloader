@@ -14,7 +14,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-dev openocd
-          python3 -m pip install imgtool==2.5.2 PyNaCl==1.6.2 cryptography unicorn==2.1.4
+          python3 -m pip install imgtool==2.5.2 PyNaCl==1.6.2 cryptography==50.0.0 unicorn==2.1.4
       - run: make test
       - run: make proof
       - run: make emulate

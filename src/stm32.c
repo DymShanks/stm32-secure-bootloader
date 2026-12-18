@@ -64,7 +64,7 @@ int program(uint32_t address, uint32_t value)
 // GCC can lower aggregate initialization to memset even in freestanding builds.
 void *memset(void *dst, int byte, __SIZE_TYPE__ size)
 {
-    unsigned char *p = dst;
+    volatile unsigned char *p = dst;
     while (size--)
         *p++ = (unsigned char)byte;
     return dst;

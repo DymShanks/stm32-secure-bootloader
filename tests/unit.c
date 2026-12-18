@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static uint8_t slot[SLOT_BYTES], sk[64], pk[32];
+static uint8_t slot[SLOT_BYTES + 1], sk[64], pk[32];
 static uint32_t written;
 static int allow;
 
@@ -23,6 +23,17 @@ static void policy(void)
     const char *expected[] = {"-bbBB", "aabBB", "aaaaB", "AAbAB", "AAAAA"};
     for (unsigned i = 0; i < 5; ++i)
         for (unsigned j = 0; j < 5; ++j) {
+            for (unsigned v = 1; v <= 3; ++v) {
+                struct image next = {FRESH, v};
+                uint32_t va = i >= 3 ? cases[i].version : 0;
+                uint32_t vb = j >= 3 ? cases[j].version : 0;
+                int newer = v > cases[i].version && v > cases[j].version;
+                assert(can_install(cases[i], cases[j], SLOT_A, next) == (newer && vb > va));
+                assert(can_install(cases[i], cases[j], SLOT_B, next) == (newer && va && va >= vb));
+                assert(!can_install(cases[i], cases[j], 0, next));
+                next.state = CONFIRMED;
+                assert(!can_install(cases[i], cases[j], SLOT_B, next));
+            }
             char c = expected[i][j];
             written = 0;
             allow = 1;
@@ -76,6 +87,15 @@ int main(void)
         assert(check() == INVALID);
         slot[i] ^= 1;
     }
+    put(512, 0x20030008);  // aligned, above main SRAM
+    sign_image(10);
+    assert(check() == INVALID);
+    put(512, 0x20030000);
+    put(516, SLOT_A + HEADER + 11);  // odd PC exactly at exclusive end
+    sign_image(11);
+    assert(check() == INVALID);
+    put(516, SLOT_A + HEADER + 9);
+    sign_image(10);
     put(0, TRIED);
     assert(check() == INVALID);
     put(4, GOOD | 1);
@@ -104,6 +124,8 @@ int main(void)
     sign_image(12);
     assert(check() == INVALID);
     put(80, 1);
+    sign_image(SLOT_BYTES - HEADER + 1);  // guard byte permits a real signature
+    assert(check() == INVALID);
     sign_image(SLOT_BYTES - HEADER);
     assert(check() == FRESH);
     slot[SLOT_BYTES - 1] ^= 1;
